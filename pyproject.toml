@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cappath"
+version = "0.1.0"
+description = "Explainable computational capability atlas: condition-preserving cross-abstraction tracing (research prototype)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+verify = ["numpy", "scipy"]
+dev = ["pytest", "numpy", "scipy"]
+
+[project.scripts]
+cappath = "cappath.cli:main"
+
+[tool.setuptools]
+packages = ["cappath"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
