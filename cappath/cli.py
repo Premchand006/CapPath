@@ -7,6 +7,8 @@
     cappath validate                             # check atlas + benchmark consistency
     cappath verify                               # check Python API symbols against installed libraries
     cappath props                                # list the property vocabulary
+    cappath review export review.csv             # hand atlas claims to an expert; `review import` records verdicts
+    cappath serve                                # local web explorer on http://127.0.0.1:8765
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ import json
 import sys
 
 from .atlas import DEFAULT_ATLAS_DIR, AtlasError, load_atlas
-from .baselines import SYSTEMS, run_system
+from .baselines import ALL_SYSTEMS, SYSTEMS, run_system
 from .bench import DEFAULT_BENCH, check_tasks, evaluate, format_summary, load_tasks
 from .intent import parse_intent
 from .report import render_json, render_text
@@ -34,14 +36,22 @@ def _facts(items: list[str]) -> dict[str, bool]:
 
 
 def cmd_query(args, atlas):
-    contract = parse_intent(args.text, atlas, facts=_facts(args.fact), requirements=args.require, preferences=args.prefer)
-    if args.mode in ("M0", "M1"):
+    if args.mode == "M5":
+        from .llm import m5_contract
+        contract = m5_contract(atlas, args.text, facts=_facts(args.fact), requirements=args.require)
+        contract.preferences.update(args.prefer)
+    else:
+        contract = parse_intent(args.text, atlas, facts=_facts(args.fact), requirements=args.require, preferences=args.prefer)
+    if args.mode in ("M0", "M1", "M4"):
         out = run_system(args.mode, atlas, args.text)
+        if args.mode == "M4" and not out.cores:
+            print(f"M4 recommends nothing (gap: {out.gap})")
         print(f"{args.mode} ranked APIs (no conditions checked):")
         for i, a in enumerate(out.cores, 1):
             print(f"  {i}. {a}  -  {atlas.apis[a].summary}")
         return
-    report = trace(atlas, contract, check_conditions=(args.mode == "M3"))
+    report = trace(atlas, contract, check_conditions=(args.mode in ("M3", "M5")))
+    report.mode = args.mode
     print(render_json(report) if args.json else render_text(report, atlas, detail_all=args.all))
 
 
@@ -118,6 +128,11 @@ def cmd_validate(args, atlas):
     for r in atlas.relations:
         statuses[r.status] = statuses.get(r.status, 0) + 1
     print(f"relation status: {statuses}")
+    if atlas.claim_status:
+        cs = {}
+        for v in atlas.claim_status.values():
+            cs[v] = cs.get(v, 0) + 1
+        print(f"reviewed property claims: {cs}")
     print(f"benchmark: {len(tasks)} tasks" + ("" if not errs else f", {len(errs)} problems"))
     for e in errs:
         print("  " + e)
@@ -135,6 +150,26 @@ def cmd_verify(args, atlas):
     print(f"symbol check: {counts}")
     if counts.get("missing"):
         raise SystemExit(1)
+
+
+def cmd_review(args, atlas):
+    from .review import export_csv, import_csv
+    if args.action == "export":
+        n = export_csv(atlas, args.csv)
+        print(f"wrote {n} rows to {args.csv}. Fill in 'verdict' (accept | reject | revise) and 'notes',\n"
+              f"then run: cappath review import {args.csv} --reviewer YOUR_NAME")
+        return
+    if not args.reviewer:
+        raise SystemExit("--reviewer is required for import")
+    n, problems = import_csv(atlas, args.atlas, args.csv, args.reviewer)
+    for p in problems:
+        print("  " + p)
+    print(f"recorded {n} verdicts from {args.reviewer}" + (f"; {len(problems)} rows skipped" if problems else ""))
+
+
+def cmd_serve(args, atlas):
+    from .server import serve
+    serve(atlas, args.port)
 
 
 def cmd_props(args, atlas):
@@ -156,7 +191,8 @@ def main(argv=None) -> int:
     q.add_argument("--fact", action="append", default=[], metavar="NAME=true|false")
     q.add_argument("--require", action="append", default=[], metavar="PROPERTY")
     q.add_argument("--prefer", action="append", default=[], metavar="PREFERENCE")
-    q.add_argument("--mode", choices=SYSTEMS, default="M3")
+    q.add_argument("--mode", choices=ALL_SYSTEMS, default="M3",
+                   help="M4/M5 call Claude (need: pip install anthropic, and credentials)")
     q.add_argument("--all", action="store_true", help="show full detail for every pathway")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=cmd_query)
@@ -172,7 +208,7 @@ def main(argv=None) -> int:
 
     b = sub.add_parser("bench", help="run CapAtlasBench")
     b.add_argument("--file", default=str(DEFAULT_BENCH))
-    b.add_argument("--systems", help="comma-separated subset of M0,M1,M2,M3")
+    b.add_argument("--systems", help="comma-separated subset of M0..M5 (default M0-M3; M4/M5 call Claude)")
     b.add_argument("--details", action="store_true")
     b.add_argument("--json", action="store_true")
     b.set_defaults(func=cmd_bench)
@@ -185,6 +221,16 @@ def main(argv=None) -> int:
     vf.add_argument("--verbose", action="store_true")
     vf.set_defaults(func=cmd_verify)
 
+    rv = sub.add_parser("review", help="export atlas claims for expert review, or import verdicts")
+    rv.add_argument("action", choices=["export", "import"])
+    rv.add_argument("csv")
+    rv.add_argument("--reviewer")
+    rv.set_defaults(func=cmd_review)
+
+    sv = sub.add_parser("serve", help="open the local web explorer")
+    sv.add_argument("--port", type=int, default=8765)
+    sv.set_defaults(func=cmd_serve)
+
     pp = sub.add_parser("props", help="list the property vocabulary")
     pp.set_defaults(func=cmd_props)
 
@@ -194,8 +240,12 @@ def main(argv=None) -> int:
     except AtlasError as exc:
         print(exc, file=sys.stderr)
         return 2
+    from .llm import LLMUnavailable
     try:
         args.func(args, atlas)
+    except LLMUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

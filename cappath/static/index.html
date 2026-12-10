@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CapPath explorer</title>
+<style>
+  :root {
+    --paper: #EDF0F3;
+    --sheet: #F8FAFB;
+    --ink: #1B2A38;
+    --ink-soft: #4A5B6B;
+    --rule: #B9C4CE;
+    --rule-soft: #D8DFE5;
+    --est: #2E6A4E;
+    --unr: #9A6A12;
+    --con: #A3302B;
+    --focus: #2C5D8F;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+    --sans: system-ui, "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); }
+  body { margin: 0; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 24px 80px; }
+  a { color: var(--focus); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  code, .mono { font-family: var(--mono); font-size: 0.86em; }
+
+  header.top { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
+  .mark { font-size: 1.55rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+  .mark span { font-weight: 400; color: var(--ink-soft); }
+  .tagline { margin: 0; color: var(--ink-soft); max-width: 62ch; }
+
+  nav.views { display: flex; gap: 2px; border-bottom: 1px solid var(--rule); margin-bottom: 22px; }
+  nav.views button { font: inherit; background: none; border: 0; padding: 8px 14px; color: var(--ink-soft);
+    border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+  nav.views button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+
+  form.ask { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; }
+  input[type=text], select { font: inherit; color: var(--ink); background: var(--sheet); border: 1px solid var(--rule);
+    border-radius: 3px; padding: 9px 11px; min-width: 0; }
+  input[type=text]:focus, select:focus { border-color: var(--focus); }
+  button.go { font: inherit; font-weight: 600; background: var(--ink); color: var(--sheet); border: 0; border-radius: 3px;
+    padding: 9px 18px; cursor: pointer; }
+  .examples { margin: 10px 0 0; color: var(--ink-soft); font-size: 0.9rem; }
+  .examples button { font: inherit; background: none; border: 0; padding: 0; color: var(--focus); cursor: pointer;
+    text-decoration: underline; text-underline-offset: 2px; margin-right: 14px; }
+
+  section.block { margin-top: 26px; }
+  h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  h3 { font-size: 0.98rem; margin: 0; }
+  .muted { color: var(--ink-soft); }
+  .note { font-size: 0.86rem; color: var(--ink-soft); max-width: 78ch; }
+  .error { border-left: 3px solid var(--con); padding: 8px 12px; background: var(--sheet); }
+
+  dl.understood { display: grid; grid-template-columns: 9.5em 1fr; gap: 4px 14px; margin: 0; }
+  dl.understood dt { color: var(--ink-soft); }
+  dl.understood dd { margin: 0; }
+  .why { color: var(--ink-soft); font-size: 0.88rem; }
+
+  /* condition glyphs: the one memorable device */
+  .g { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; position: relative; flex: none; }
+  .g.established { background: var(--est); }
+  .g.unresolved { border: 2px solid var(--unr); }
+  .g.contradicted { background: var(--con); }
+  .g.contradicted::after { content: ""; position: absolute; left: -3px; right: -3px; top: 4px; height: 2px;
+    background: var(--paper); transform: rotate(-45deg); }
+  .g.unchecked { border: 2px dotted var(--ink-soft); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 0.86rem; color: var(--ink-soft); margin: 4px 0 12px; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+
+  .gap { background: var(--sheet); border: 1px solid var(--rule); border-left: 4px solid var(--unr); padding: 14px 16px; }
+  .gap.requirement_conflict, .gap.implementation_gap { border-left-color: var(--con); }
+  .gap.coverage_gap { border-left-color: var(--ink-soft); }
+  .gap ul { margin: 8px 0 0; padding-left: 18px; }
+  .gap li { margin: 3px 0; }
+
+  .path { border-top: 1px solid var(--rule); padding: 12px 0 10px; }
+  .path:last-child { border-bottom: 1px solid var(--rule); }
+  .path-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .status { font-weight: 600; font-size: 0.9rem; min-width: 7.5em; display: inline-flex; gap: 7px; align-items: center; }
+  .status.established, .status.approximate { color: var(--est); }
+  .status.conditional, .status.unresolved { color: var(--unr); }
+  .status.contradicted { color: var(--con); }
+  .status.unchecked { color: var(--ink-soft); }
+  .pareto { font-size: 0.8rem; color: var(--ink-soft); }
+
+  /* the trace line: concept > algorithm > API > steps */
+  .trace { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin: 8px 0 4px 0; }
+  .layer { display: flex; flex-direction: column; padding: 2px 12px 2px 0; }
+  .layer small { color: var(--ink-soft); font-size: 0.74rem; }
+  .layer + .layer { padding-left: 14px; border-left: 1px solid var(--rule); }
+  .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-top: 2px; }
+  .step { font-family: var(--mono); font-size: 0.8rem; padding: 1px 6px; border: 1px solid var(--rule); background: var(--sheet); border-radius: 2px; }
+  .step.core { border-color: var(--ink); font-weight: 600; }
+  .step + .step { margin-left: 16px; position: relative; }
+  .step + .step::before { content: ""; position: absolute; left: -16px; top: 50%; width: 15px; border-top: 1px solid var(--ink-soft); }
+
+  ul.checks { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 3px 20px; }
+  ul.checks li { display: flex; gap: 8px; align-items: baseline; font-size: 0.88rem; }
+  ul.checks .kind { color: var(--ink-soft); font-size: 0.78rem; }
+
+  details { margin-top: 6px; font-size: 0.88rem; }
+  summary { cursor: pointer; color: var(--focus); }
+  details .detail-body { padding: 6px 0 2px 2px; max-width: 86ch; }
+  details ul { margin: 4px 0; padding-left: 18px; }
+
+  .explore-grid { display: grid; grid-template-columns: 260px 1fr; gap: 28px; }
+  .index { max-height: 70vh; overflow: auto; border-right: 1px solid var(--rule); padding-right: 12px; font-size: 0.9rem; }
+  .index h3 { font-size: 0.85rem; color: var(--ink-soft); margin: 14px 0 4px; font-weight: 600; }
+  .index button { display: block; width: 100%; text-align: left; font: inherit; background: none; border: 0; padding: 2px 4px;
+    color: var(--ink); cursor: pointer; border-radius: 2px; }
+  .index button:hover, .index button[aria-current="true"] { background: var(--sheet); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule-soft); }
+  th { color: var(--ink-soft); font-weight: 600; }
+  .linkish { font: inherit; background: none; border: 0; padding: 0; color: var(--focus); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .cmp-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+
+  @media (max-width: 760px) {
+    form.ask, .cmp-form { grid-template-columns: 1fr; }
+    .explore-grid { grid-template-columns: 1fr; }
+    .index { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--rule); }
+    dl.understood { grid-template-columns: 1fr; }
+    dl.understood dt { margin-top: 6px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .fresh .path { animation: settle 0.25s ease-out both; }
+    @keyframes settle { from { opacity: 0; } to { opacity: 1; } }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1 class="mark">CapPath <span>explorer</span></h1>
+    <p class="tagline">Describe what you want to compute. See which algorithms and library functions can do it,
+      under which conditions, and why the others can't.</p>
+  </header>
+
+  <nav class="views" role="tablist">
+    <button role="tab" aria-selected="true" data-view="trace">Trace a request</button>
+    <button role="tab" aria-selected="false" data-view="explore">Browse the atlas</button>
+    <button role="tab" aria-selected="false" data-view="compare">Compare two methods</button>
+  </nav>
+
+  <main>
+    <div id="view-trace">
+      <form class="ask" id="ask">
+        <input type="text" id="q" name="q" autocomplete="off" aria-label="Describe the computation"
+               placeholder="e.g. low-pass filter a real-time stream of samples arriving in chunks">
+        <select id="mode" aria-label="Method">
+          <option value="M3">Full tracing (M3)</option>
+          <option value="M2">Without condition checks (M2)</option>
+          <option value="M5">LLM reads the request (M5)</option>
+        </select>
+        <button class="go" type="submit">Trace</button>
+      </form>
+      <p class="examples" id="examples">Try:</p>
+      <div id="result" aria-live="polite"></div>
+    </div>
+
+    <div id="view-explore" hidden>
+      <div class="explore-grid">
+        <div class="index" id="index" aria-label="Atlas index"></div>
+        <div id="entity"><p class="muted">Pick a concept, algorithm or function on the left to see what the atlas records about it.</p></div>
+      </div>
+    </div>
+
+    <div id="view-compare" hidden>
+      <form class="cmp-form" id="cmp">
+        <input type="text" id="ca" list="ids" placeholder="First algorithm or function, e.g. alg.lu" aria-label="First">
+        <input type="text" id="cb" list="ids" placeholder="Second, e.g. alg.cholesky" aria-label="Second">
+        <button class="go" type="submit">Compare</button>
+      </form>
+      <datalist id="ids"></datalist>
+      <div id="cmp-result" class="block"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (path) => { const r = await fetch(path); return r.json(); };
+
+const EXAMPLES = [
+  "Filter a streaming signal in real time with zero phase shift",
+  "Estimate the dominant frequency of vibration data on a Cortex-M microcontroller",
+  "Interpolate data points with a twice differentiable curve that is also monotone with no overshoot",
+  "Solve a huge sparse linear system with millions of unknowns; the matrix is symmetric positive definite",
+];
+const STATUS_WORD = { established: "Established", approximate: "Approximate", conditional: "Conditional",
+  unresolved: "Unresolved", contradicted: "Contradicted", unchecked: "Unchecked" };
+const GLYPH_FOR = { established: "established", approximate: "established", conditional: "unresolved",
+  unresolved: "unresolved", contradicted: "contradicted", unchecked: "unchecked" };
+const GAP_TITLE = {
+  requirement_conflict: "Your requirements contradict each other",
+  implementation_gap: "No indexed function meets every requirement",
+  evidence_gap: "Candidates exist, but none can be shown to meet every requirement",
+  coverage_gap: "This request is outside what the atlas covers",
+};
+const RECOMMENDABLE = new Set(["established", "approximate", "conditional", "unchecked"]);
+
+/* ---------- views ---------- */
+document.querySelectorAll("nav.views button").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
+function showView(v) {
+  document.querySelectorAll("nav.views button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
+  for (const name of ["trace", "explore", "compare"]) $("#view-" + name).hidden = name !== v;
+}
+
+/* ---------- trace ---------- */
+const ex = $("#examples");
+EXAMPLES.forEach(t => { const b = document.createElement("button"); b.type = "button"; b.textContent = t;
+  b.onclick = () => { $("#q").value = t; run(); }; ex.appendChild(b); });
+$("#ask").addEventListener("submit", e => { e.preventDefault(); run(); });
+
+async function run() {
+  const q = $("#q").value.trim();
+  const out = $("#result");
+  if (!q) { out.innerHTML = `<p class="note">Describe a computation first, in your own words.</p>`; return; }
+  out.innerHTML = `<p class="muted">Tracing…</p>`;
+  const data = await api(`/api/query?q=${encodeURIComponent(q)}&mode=${$("#mode").value}`);
+  if (data.error) { out.innerHTML = `<div class="error">${esc(data.error)}</div>`; return; }
+  out.className = "fresh";
+  out.innerHTML = renderUnderstood(data) + renderGap(data) + renderPaths(data) +
+    `<p class="note block">Every relation in this atlas is a candidate until an expert reviews it. Check the linked documentation before you rely on a claim.</p>`;
+  out.querySelectorAll("[data-entity]").forEach(b => b.onclick = () => openEntity(b.dataset.entity));
+}
+
+function renderUnderstood(d) {
+  const c = d.contract, E = d.entities;
+  const goals = c.concepts.length
+    ? c.concepts.map(m => `${esc(E[m.concept_id]?.name || m.concept_id)} <span class="why">matched “${esc(m.phrase)}”</span>`).join("<br>")
+    : `<span class="muted">Nothing in the atlas matched.</span>`;
+  const facts = Object.entries(c.facts).sort().map(([k, v]) =>
+    `<code>${esc(k)}</code> = ${v} <span class="why">${c.triggers[k] ? "from “" + esc(c.triggers[k]) + "”" : "inferred"}</span>`).join("<br>") || `<span class="muted">None stated.</span>`;
+  const reqs = Object.entries(c.requirements).sort().map(([k, o]) =>
+    `<code>${esc(k)}</code> <span class="why">${o === "stated by user" && c.triggers[k] ? "from “" + esc(c.triggers[k]) + "”" : esc(o)}</span>`).join("<br>") || `<span class="muted">None stated.</span>`;
+  return `<section class="block"><h2>How the request was understood</h2>
+    <dl class="understood"><dt>Goal</dt><dd>${goals}</dd><dt>Facts about your data</dt><dd>${facts}</dd>
+    <dt>Requirements</dt><dd>${reqs}</dd></dl>
+    ${c.ambiguous ? `<p class="note">The request matches concepts from different fields, so each interpretation is traced separately.</p>` : ""}</section>`;
+}
+
+function renderGap(d) {
+  const g = d.gap;
+  if (!g || g.kind === "none") return "";
+  const rel = (g.relaxations || []).map(r =>
+    `<li>Drop <code>${r.drop.map(esc).join("</code> and <code>")}</code>: ${r.enables.length
+      ? [...new Set(r.enables)].map(e => `<code>${esc(e.split(" via ")[1])}</code>`).join(", ") : "still nothing"}</li>`).join("");
+  const conf = (g.conflicts || []).map(c => `<li>${esc(c)}</li>`).join("");
+  return `<section class="block"><div class="gap ${esc(g.kind)}"><h2>${esc(GAP_TITLE[g.kind] || g.kind)}</h2>
+    <p class="note">${esc(g.summary)}</p>${conf ? `<ul>${conf}</ul>` : ""}
+    ${rel ? `<h3 style="margin-top:10px">Smallest changes that would make a pathway valid</h3><ul>${rel}</ul>` : ""}</div></section>`;
+}
+
+function renderPaths(d) {
+  if (!d.traces.length) return "";
+  const rec = d.traces.filter(t => RECOMMENDABLE.has(t.status)), rest = d.traces.filter(t => !RECOMMENDABLE.has(t.status));
+  const legend = `<div class="legend"><span><i class="g established"></i>established</span>
+    <span><i class="g unresolved"></i>not stated or not proven, so assumed only</span>
+    <span><i class="g contradicted"></i>contradicted</span></div>`;
+  let html = `<section class="block"><h2>Pathways</h2>${legend}`;
+  if (rec.length) html += `<h3>Recommended</h3>` + rec.map((t, i) => renderPath(d, t, i < 2)).join("");
+  if (rest.length) html += `<h3 style="margin-top:18px">Not recommended</h3><p class="note">Kept visible so you can see what rules each one out.</p>` + rest.map(t => renderPath(d, t, false)).join("");
+  return html + `</section>`;
+}
+
+function renderPath(d, t, open) {
+  const E = d.entities, alg = E[t.algorithm], core = E[t.core_api], concept = E[t.concept];
+  const steps = t.steps.map(s => `<button type="button" class="step ${s.role === "core" ? "core" : ""} linkish" style="text-decoration:none;color:inherit" data-entity="${esc(s.api_id)}" title="${esc(s.bridges)}">${esc(s.api_id)}</button>`).join("");
+  const checks = [...t.checks].sort((a, b) => order(a.truth) - order(b.truth)).map(c =>
+    `<li><i class="g ${esc(c.truth)}" aria-label="${esc(c.truth)}"></i><span><code>${esc(c.prop)}</code>
+     <span class="kind">${c.kind === "guard" ? "precondition" : "requirement"}${c.detail ? ", " + esc(c.detail) : ""}${c.sources.length && c.truth !== "established" ? "; from " + esc(c.sources.join(", ")) : ""}</span></span></li>`).join("");
+  const glyph = GLYPH_FOR[t.status] || "unchecked";
+  return `<article class="path">
+    <div class="path-head"><span class="status ${esc(t.status)}"><i class="g ${glyph}"></i>${STATUS_WORD[t.status] || esc(t.status)}</span>
+      <strong>${esc(alg?.name || t.algorithm)}</strong><span class="muted">using</span><code>${esc(t.core_api)}</code>
+      ${t.pareto ? `<span class="pareto">not beaten on every trade-off by another option</span>` : ""}</div>
+    <div class="trace">
+      <div class="layer"><small>Concept</small><button type="button" class="linkish" data-entity="${esc(t.concept)}">${esc(concept?.name || t.concept)}</button></div>
+      <div class="layer"><small>Algorithm</small><button type="button" class="linkish" data-entity="${esc(t.algorithm)}">${esc(t.algorithm)}</button></div>
+      <div class="layer"><small>Pipeline, in order</small><div class="steps">${steps}</div></div>
+    </div>
+    ${checks ? `<ul class="checks">${checks}</ul>` : ""}
+    <details ${open ? "open" : ""}><summary>Why, and what to watch for</summary><div class="detail-body">
+      <p><strong>Algorithm:</strong> ${esc(alg?.description || "")} <span class="why">(realizes the concept with ${esc(t.fidelity)} fidelity; relation ${esc(t.realizes_status)})</span></p>
+      <p><strong>Function:</strong> ${esc(core?.summary || "")} <span class="why">(relation ${esc(t.implements_status)})</span>
+        ${core?.doc_url ? `<a href="${esc(core.doc_url)}" target="_blank" rel="noopener">Read the documentation</a>` : ""}</p>
+      ${t.steps.length ? `<p><strong>Signatures</strong></p><ul>${t.steps.map(s => `<li><code>${esc(E[s.api_id]?.signature || s.api_id)}</code> <span class="why">${esc(s.bridges)}</span></li>`).join("")}</ul>` : ""}
+      ${t.limitations.length ? `<p><strong>Limitations</strong></p><ul>${t.limitations.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}
+    </div></details></article>`;
+}
+const order = t => ({ contradicted: 0, unresolved: 1, established: 2 }[t] ?? 3);
+
+/* ---------- explore ---------- */
+let catalog = null;
+async function loadCatalog() {
+  if (catalog) return catalog;
+  catalog = await api("/api/catalog");
+  const idx = $("#index");
+  const group = (title, items, label) => `<h3>${title}</h3>` + items.sort((a, b) => label(a).localeCompare(label(b)))
+    .map(i => `<button type="button" data-entity="${esc(i.id)}">${esc(label(i))}</button>`).join("");
+  idx.innerHTML = group("Concepts", catalog.concepts, i => i.name) + group("Algorithms", catalog.algorithms, i => i.name)
+    + group("Functions", catalog.apis, i => i.id);
+  idx.querySelectorAll("[data-entity]").forEach(b => b.onclick = () => openEntity(b.dataset.entity));
+  $("#ids").innerHTML = [...catalog.algorithms, ...catalog.apis].map(i => `<option value="${esc(i.id)}">`).join("");
+  return catalog;
+}
+document.querySelector('[data-view="explore"]').addEventListener("click", loadCatalog);
+document.querySelector('[data-view="compare"]').addEventListener("click", loadCatalog);
+
+async function openEntity(id) {
+  showView("explore"); await loadCatalog();
+  document.querySelectorAll("#index button").forEach(b => b.setAttribute("aria-current", b.dataset.entity === id));
+  const d = await api(`/api/entity?id=${encodeURIComponent(id)}`), box = $("#entity");
+  if (d.error) { box.innerHTML = `<div class="error">${esc(d.error)}</div>`; return; }
+  const e = d.entity;
+  const fields = Object.entries(e).filter(([k, v]) => !["id", "name"].includes(k) && v !== "" && v !== null && v !== false && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `<tr><th>${esc(k.replace(/_/g, " "))}</th><td>${k === "doc_url" ? `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>`
+      : Array.isArray(v) ? v.map(x => typeof x === "string" ? `<code>${esc(x)}</code>` : esc(JSON.stringify(x))).join(", ") : esc(v)}</td></tr>`).join("");
+  const rels = d.relations.map(r => {
+    const other = r.source === id ? r.target : r.source;
+    return `<tr><td><button type="button" class="linkish" data-entity="${esc(r.source)}">${esc(r.source_name)}</button></td>
+      <td><code>${esc(r.relation)}</code>${r.fidelity || r.equivalence ? ` <span class="why">${esc(r.fidelity || r.equivalence)}</span>` : ""}</td>
+      <td><button type="button" class="linkish" data-entity="${esc(r.target)}">${esc(r.target_name)}</button></td>
+      <td>${r.conditions.length ? "only if " + r.conditions.map(c => `<code>${esc(c)}</code>`).join(", ") : ""}
+        ${r.non_preserved.length ? `<br><span class="why">differs in: ${esc(r.non_preserved.join("; "))}</span>` : ""}</td>
+      <td class="why">${esc(r.status)}</td></tr>`;
+  }).join("");
+  box.innerHTML = `<h2>${esc(e.name || e.id)}</h2><p class="muted">${esc(d.kind)} <code>${esc(e.id)}</code></p>
+    <table>${fields}</table>
+    ${rels ? `<h3 style="margin-top:20px">Relations</h3><table><tr><th>From</th><th>Relation</th><th>To</th><th>Conditions and differences</th><th>Status</th></tr>${rels}</table>` : ""}`;
+  box.querySelectorAll("[data-entity]").forEach(b => b.onclick = () => openEntity(b.dataset.entity));
+}
+
+/* ---------- compare ---------- */
+$("#cmp").addEventListener("submit", async e => {
+  e.preventDefault();
+  const a = $("#ca").value.trim(), b = $("#cb").value.trim(), out = $("#cmp-result");
+  if (!a || !b) { out.innerHTML = `<p class="note">Enter two algorithm or function ids. Start typing to see suggestions.</p>`; return; }
+  const d = await api(`/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+  if (d.error) { out.innerHTML = `<div class="error">${esc(d.error)}</div>`; return; }
+  const rels = d.relations.length ? d.relations.map(r => `<div class="gap" style="border-left-color:var(--ink)">
+      <p><code>${esc(r.source)}</code> <strong>${esc(r.relation)}</strong> <code>${esc(r.target)}</code> <span class="why">${esc(r.equivalence || "")}, ${esc(r.status)}</span></p>
+      ${r.conditions.length ? `<p>Holds only if ${r.conditions.map(c => `<code>${esc(c)}</code>`).join(", ")}</p>` : ""}
+      ${r.preserved.length ? `<p><strong>Same:</strong> ${esc(r.preserved.join("; "))}</p>` : ""}
+      ${r.non_preserved.length ? `<p><strong>Different:</strong> ${esc(r.non_preserved.join("; "))}</p>` : ""}</div>`).join("")
+    : `<p class="note">The atlas records no direct relation between these two, so it makes no claim that they are equivalent or interchangeable.</p>`;
+  const row = (label, f) => `<tr><th>${label}</th><td>${d.claims[f].a.map(x => `<code>${esc(x)}</code>`).join(", ") || "–"}</td><td>${d.claims[f].b.map(x => `<code>${esc(x)}</code>`).join(", ") || "–"}</td></tr>`;
+  out.innerHTML = rels + `<table style="margin-top:16px"><tr><th></th><th>${esc(d.a.name || d.a.id)}</th><th>${esc(d.b.name || d.b.id)}</th></tr>
+    ${row("Needs", "requires")}${row("Guarantees", "guarantees")}${row("Violates", "breaks")}${row("Does not provide", "lacks")}</table>`;
+});
+</script>
+</body>
+</html>

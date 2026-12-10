@@ -5,6 +5,8 @@
                                    with the concept's vocabulary (no algorithm layer, no conditions)
     M2  intent -> concept -> algorithm -> API pipeline, no condition reasoning   (CP-CAT ablation)
     M3  full CP-CAT
+    M4  LLM alone over the same API catalogue                       (optional, see llm.py)
+    M5  LLM proposes the intent contract, CP-CAT decides            (optional, see llm.py)
 All systems see the same atlas, so differences come from the method, not from the data.
 """
 from __future__ import annotations
@@ -19,6 +21,8 @@ from .tracer import trace
 
 TOP_K = 5
 SYSTEMS = ("M0", "M1", "M2", "M3")
+LLM_SYSTEMS = ("M4", "M5")
+ALL_SYSTEMS = SYSTEMS + LLM_SYSTEMS
 
 
 @dataclass
@@ -67,7 +71,19 @@ def run_system(system: str, atlas: Atlas, text: str, facts=None, requirements=No
         out.cores = [t[0] for t in out.traces]
         return out
 
-    contract = parse_intent(text, atlas, facts=facts, requirements=requirements)
+    if system == "M4":
+        from .llm import m4_recommend
+        recs, gap = m4_recommend(atlas, text, k=k)
+        out.traces = [[a] for a in recs]
+        out.cores = list(recs)
+        out.gap = gap
+        return out
+
+    if system == "M5":
+        from .llm import m5_contract
+        contract = m5_contract(atlas, text, facts=facts, requirements=requirements)
+    else:
+        contract = parse_intent(text, atlas, facts=facts, requirements=requirements)
     out.concepts = [m.concept_id for m in contract.concepts]
     if system == "M1":
         if not contract.concepts:
@@ -81,7 +97,7 @@ def run_system(system: str, atlas: Atlas, text: str, facts=None, requirements=No
         out.cores = [t[0] for t in out.traces]
         return out
 
-    report = trace(atlas, contract, check_conditions=(system == "M3"))
+    report = trace(atlas, contract, check_conditions=(system in ("M3", "M5")))
     out.traces = [t.api_ids for t in report.recommended()]
     out.cores = [t.core_api for t in report.recommended()]
     out.unresolved = [t.api_ids for t in report.traces() if t not in report.recommended()]

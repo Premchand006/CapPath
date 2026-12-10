@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from .atlas import Atlas
 from .text import content_tokens, find_phrase, tokens
 
-GROUND_THRESHOLD = 0.75     # minimum phrase coverage to ground a concept
+GROUND_THRESHOLD = 0.70     # minimum score to ground a concept (3 of 4 phrase words, scattered, = 0.71)
 AMBIGUITY_MARGIN = 0.25     # concepts within this of the best score are kept as interpretations
 
 PREFERENCE_PHRASES = {
@@ -53,7 +53,7 @@ def ground_concepts(text: str, atlas: Atlas) -> list[ConceptMatch]:
             if find_phrase(q_seq, tokens(phrase)):
                 score = 1.0 + 0.02 * len(p_tokens)          # exact phrase; longer phrases slightly preferred
             else:
-                score = sum(t in q_set for t in p_tokens) / len(p_tokens)
+                score = 0.95 * sum(t in q_set for t in p_tokens) / len(p_tokens)   # scattered words < exact phrase
                 if len(p_tokens) == 1:
                     score = 0.0                            # single words must match exactly (handled above)
             if score > best.get(c.id, ConceptMatch(c.id, 0.0, "")).score:
@@ -61,6 +61,9 @@ def ground_concepts(text: str, atlas: Atlas) -> list[ConceptMatch]:
     matches = sorted((m for m in best.values() if m.score >= GROUND_THRESHOLD), key=lambda m: (-m.score, m.concept_id))
     if not matches:
         return []
+    if matches[0].score >= 1.0:
+        # An exact phrase match exists: scattered-word matches are not credible competing interpretations.
+        matches = [m for m in matches if m.score >= 1.0]
     top = matches[0].score
     return [m for m in matches if m.score >= top - AMBIGUITY_MARGIN]
 
@@ -80,8 +83,14 @@ def parse_intent(text: str, atlas: Atlas, facts: dict[str, bool] | None = None,
                   for ph in phrases]
     candidates.sort(key=lambda c: (-c[0], not c[1], c[2].id, c[3]))
     claimed: dict[tuple[int, int], str] = {}   # span -> phrase that claimed it
+    contract.concepts = ground_concepts(text, atlas)
+    grounded = {m.concept_id for m in contract.concepts}
     for _, _, p, phrase, polarity in candidates:
         if p.id in contract.triggers:
+            continue
+        # Concept-scoped vocabulary: "monotonic" means shape preservation for an interpolant, not for
+        # a correlation. When we know the topic and it is not in scope, the phrase is not this property.
+        if p.applies_to and grounded and not grounded & set(p.applies_to):
             continue
         span = find_phrase(seq, tokens(phrase), used)
         if not span:
@@ -121,7 +130,6 @@ def parse_intent(text: str, atlas: Atlas, facts: dict[str, bool] | None = None,
     for r, origin in origins.items():
         contract.requirements.setdefault(r, origin)
 
-    contract.concepts = ground_concepts(text, atlas)
     domains = {atlas.concepts[m.concept_id].domain for m in contract.concepts}
     contract.ambiguous = len(domains) > 1
     return contract

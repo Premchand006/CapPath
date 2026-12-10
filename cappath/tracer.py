@@ -228,10 +228,13 @@ def _evaluate(atlas: Atlas, contract: IntentContract, requirements, concept_id: 
         breakers = ([f"algorithm {alg.id}"] if r in alg.breaks else []) + [f"api {a.id}" for a in apis if r in a.breaks]
         guarantors = ([f"algorithm {alg.id}"] if r in alg.guarantees else []) + \
                      [f"api {a.id}" for a in apis if r in a.guarantees]
+        lackers = ([f"algorithm {alg.id}"] if r in alg.lacks else []) + [f"api {a.id}" for a in apis if r in a.lacks]
         if breakers:
-            trace.checks.append(Check(r, "requirement", Truth.CONTRADICTED, breakers))
+            trace.checks.append(Check(r, "requirement", Truth.CONTRADICTED, breakers, "violates it"))
         elif guarantors:
             trace.checks.append(Check(r, "requirement", Truth.ESTABLISHED, guarantors))
+        elif lackers:
+            trace.checks.append(Check(r, "requirement", Truth.CONTRADICTED, lackers, "does not provide it"))
         else:
             trace.checks.append(Check(r, "requirement", Truth.UNRESOLVED, [],
                                       "no indexed evidence that this pipeline guarantees it"))
@@ -269,7 +272,12 @@ def _sort_key(t: Trace, contract: IntentContract, atlas: Atlas):
     core = atlas.apis[t.core_api]
     pref = sum(1 for p in contract.preferences if p == f"prefer_language:{core.language}")
     mem = _MEM[core.memory] if "prefer_low_memory" in contract.preferences else 0
-    return (STATUS_RANK[t.status], -pref, mem, len(t.by_truth(Truth.UNRESOLVED)), len(t.steps), t.label)
+    # Specificity: an algorithm whose own preconditions are established by the user's facts exploits
+    # structure the user told us about (Cholesky for an SPD matrix ranks above general LU).
+    alg = atlas.algorithms[t.algorithm_id]
+    specific = sum(1 for p in alg.requires + t.realizes.conditions if contract.facts.get(p) is True)
+    return (STATUS_RANK[t.status], -pref, mem, len(t.by_truth(Truth.UNRESOLVED)), -specific,
+            _MEM[alg.cost], len(t.steps), t.label)
 
 
 # ------------------------------------------------------------------------------------------- tracing
@@ -333,12 +341,7 @@ def _diagnose(atlas: Atlas, contract: IntentContract, interps: list[Interpretati
 
     blocking = [(t.label, [c.prop for c in t.by_truth(Truth.CONTRADICTED)] or
                  [f"{c.prop}?" for c in t.by_truth(Truth.UNRESOLVED, "requirement")]) for t in traces]
-    if any(t.composition_found and not t.by_truth(Truth.CONTRADICTED) for t in traces):
-        return GapReport(GapKind.EVIDENCE,
-                         "Candidates exist, but none can be shown to satisfy every hard requirement with the indexed "
-                         "evidence. They are listed as unresolved, not as recommendations.", blocking=blocking)
-
-    # Implementation gap: find the smallest sets of requirements whose relaxation makes a trace valid.
+    # Smallest sets of requirements whose relaxation makes some indexed trace valid.
     relaxations: list[Relaxation] = []
     for k in range(1, min(MAX_RELAXATION, len(reqs)) + 1):
         for drop in combinations(sorted(reqs), k):
@@ -347,6 +350,11 @@ def _diagnose(atlas: Atlas, contract: IntentContract, interps: list[Interpretati
                 relaxations.append(r)
         if relaxations:
             break
+    if any(t.composition_found and not t.by_truth(Truth.CONTRADICTED) for t in traces):
+        return GapReport(GapKind.EVIDENCE,
+                         "Candidates exist, but none can be shown to satisfy every hard requirement with the indexed "
+                         "evidence. They are listed as unresolved, not as recommendations.", blocking=blocking,
+                         relaxations=relaxations)
     return GapReport(GapKind.IMPLEMENTATION,
                      "No indexed realization satisfies all requirements together, and the atlas records no "
                      "principled conflict between them. A suitable implementation may exist outside current "

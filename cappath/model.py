@@ -3,7 +3,8 @@
 Entity layers (from the research spec):
     Concept (problem / computational concept)  -- REALIZES -->  Algorithm  -- IMPLEMENTED_BY -->  Api
 plus typed comparative relations (EQUIVALENT_UNDER, APPROXIMATES, ALTERNATIVE_TO) and a property
-vocabulary used for guards (preconditions), guarantees and known violations ("breaks").
+vocabulary used for guards (preconditions), guarantees, known violations ("breaks") and known
+omissions ("lacks": the method simply does not provide the property).
 
 Every relation carries its conditions, what it preserves / does not preserve, limitations, evidence
 and a verification status. Relations authored without independent review are status "candidate".
@@ -62,6 +63,7 @@ class Property:
     implies: list[str] = field(default_factory=list)             # p -> q (and not q -> not p)
     requires_when_true: list[str] = field(default_factory=list)  # fact true -> these become hard requirements
     substrates: list[str] | None = None         # if set: every runtime step must run on one of these
+    applies_to: list[str] | None = None         # if set: phrases only count when one of these concepts is grounded
 
 
 @dataclass
@@ -91,7 +93,9 @@ class Algorithm:
     description: str
     requires: list[str] = field(default_factory=list)
     guarantees: list[str] = field(default_factory=list)
-    breaks: list[str] = field(default_factory=list)
+    breaks: list[str] = field(default_factory=list)      # actively violates the property
+    lacks: list[str] = field(default_factory=list)       # does not provide the property
+    cost: str = "medium"                                 # low | medium | high: rough evaluation cost, used only to break ties
     limitations: list[str] = field(default_factory=list)
 
 
@@ -109,6 +113,7 @@ class Api:
     requires: list[str] = field(default_factory=list)
     guarantees: list[str] = field(default_factory=list)
     breaks: list[str] = field(default_factory=list)
+    lacks: list[str] = field(default_factory=list)
     establishes: list[str] = field(default_factory=list)  # facts true of its *output*, seen by later steps
     helper: bool = False        # may be used as a glue step inside a pipeline
     design_time: bool = False   # runs offline (e.g. filter design); exempt from substrate rules

@@ -9,9 +9,32 @@ description = "Explainable computational capability atlas: condition-preserving 
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
+authors = [{ name = "Premchand006" }]
+keywords = [
+  "scientific-computing", "knowledge-graph", "explainable-ai", "api-recommendation",
+  "program-synthesis", "signal-processing", "numerical-methods", "numpy", "scipy",
+  "cmsis-dsp", "benchmark", "requirements-engineering",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/Premchand006/CapPath"
+Issues = "https://github.com/Premchand006/CapPath/issues"
+Contributing = "https://github.com/Premchand006/CapPath/blob/main/CONTRIBUTING.md"
 
 [project.optional-dependencies]
 verify = ["numpy", "scipy"]
+llm = ["anthropic"]
 dev = ["pytest", "numpy", "scipy"]
 
 [project.scripts]
@@ -19,6 +42,9 @@ cappath = "cappath.cli:main"
 
 [tool.setuptools]
 packages = ["cappath"]
+
+[tool.setuptools.package-data]
+cappath = ["static/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

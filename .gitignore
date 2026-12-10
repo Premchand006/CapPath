@@ -5,3 +5,5 @@ __pycache__/
 .venv/
 Me.docx
 *.pdf
+bench/.llm_cache.json
+review.csv

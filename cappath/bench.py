@@ -77,7 +77,7 @@ def _score(task: Task, out: SystemOutput) -> dict:
         row["success@k"] = float(any(a in task.acceptable_apis for a in out.cores[:K]))
         row["false_abstain"] = float(out.abstained)
         if task.stages:
-            steps = set(out.traces[0]) if out.system in ("M2", "M3") and out.traces else set(out.apis[:K_CVR])
+            steps = set(out.traces[0]) if out.system in ("M2", "M3", "M5") and out.traces else set(out.apis[:K_CVR])
             row["atc"] = sum(any(s in steps for s in g) for g in task.stages) / len(task.stages)
     else:
         row["abstain_acc"] = float(out.abstained)

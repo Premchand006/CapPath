@@ -25,6 +25,7 @@ class Atlas:
     relations: list[Relation] = field(default_factory=list)
     evidence: dict[str, Evidence] = field(default_factory=dict)
     conflicts: list[PropertyConflict] = field(default_factory=list)
+    claim_status: dict[str, str] = field(default_factory=dict)   # reviewed property claims -> status
 
     # ---- indexes (built by _index) ----
     def _index(self) -> None:
@@ -32,6 +33,9 @@ class Atlas:
         self.implemented_by: dict[str, list[Relation]] = {}
         self.by_entity: dict[str, list[Relation]] = {}
         for r in self.relations:
+            if r.status == "rejected":          # reviewed and rejected: kept for the record, never reasoned with
+                self.by_entity.setdefault(r.source, []).append(r)
+                continue
             if r.relation == "REALIZES":
                 self.realized_by.setdefault(r.target, []).append(r)
             elif r.relation == "IMPLEMENTED_BY":
@@ -100,7 +104,8 @@ class Atlas:
         return [c for c in self.conflicts if set(c.properties) <= req]
 
     def comparative_relations(self, a: str, b: str | None = None) -> list[Relation]:
-        rels = [r for r in self.by_entity.get(a, []) if r.relation not in ("REALIZES", "IMPLEMENTED_BY")]
+        rels = [r for r in self.by_entity.get(a, [])
+                if r.relation not in ("REALIZES", "IMPLEMENTED_BY") and r.status != "rejected"]
         if b is not None:
             rels = [r for r in rels if {r.source, r.target} == {a, b}]
         return rels
@@ -173,6 +178,8 @@ def load_atlas(directory: str | Path = DEFAULT_ATLAS_DIR) -> Atlas:
     errors = validate(atlas)
     if errors:
         raise AtlasError("atlas failed validation:\n  " + "\n  ".join(errors))
+    from .review import apply_reviews, load_reviews
+    atlas.claim_status = apply_reviews(atlas, load_reviews(directory))
     atlas._index()
     return atlas
 
@@ -190,6 +197,7 @@ def validate(atlas: Atlas) -> list[str]:
         if p.role not in ("fact", "requirement"):
             errs.append(f"property {p.id}: role must be fact|requirement")
         need("property", p.implies + p.requires_when_true, P, f"property {p.id}")
+        need("concept", p.applies_to or [], atlas.concepts, f"property {p.id}")
     for t in T.values():
         need("type", t.is_a, T, f"type {t.id}")
     for c in atlas.conflicts:
@@ -199,10 +207,12 @@ def validate(atlas: Atlas) -> list[str]:
         if not c.phrases:
             errs.append(f"concept {c.id}: needs at least one phrase")
     for a in atlas.algorithms.values():
-        need("property", a.requires + a.guarantees + a.breaks, P, f"algorithm {a.id}")
+        need("property", a.requires + a.guarantees + a.breaks + a.lacks, P, f"algorithm {a.id}")
+        if a.cost not in ("low", "medium", "high"):
+            errs.append(f"algorithm {a.id}: cost must be low|medium|high")
     for a in atlas.apis.values():
         need("type", a.consumes + a.produces, T, f"api {a.id}")
-        need("property", a.requires + a.guarantees + a.breaks + a.establishes, P, f"api {a.id}")
+        need("property", a.requires + a.guarantees + a.breaks + a.lacks + a.establishes, P, f"api {a.id}")
         if a.memory not in ("low", "medium", "high"):
             errs.append(f"api {a.id}: memory must be low|medium|high")
     entities = {**atlas.concepts, **atlas.algorithms, **atlas.apis}
