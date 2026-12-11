@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Protocol
 
@@ -42,12 +45,46 @@ class AnthropicBackend:
         except ImportError as exc:
             raise LLMUnavailable("M4/M5 need the anthropic package: pip install anthropic") from exc
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic()   # credentials: ANTHROPIC_API_KEY or an `ant auth login` profile
+        try:
+            self.client = anthropic.Anthropic()   # credentials: ANTHROPIC_API_KEY or an `ant auth login` profile
+        except (anthropic.AnthropicError, TypeError) as exc:
+            raise LLMUnavailable(f"could not create the Claude client ({exc}). "
+                                 "Run `ant auth login` or set ANTHROPIC_API_KEY.") from exc
         self.model = model
         self.effort = effort
 
     def complete_json(self, system: str, user: str, schema: dict) -> dict:
-        response = self.client.beta.messages.create(
+        anthropic = self._anthropic
+        try:
+            response = self._create(system, user, schema)
+        except anthropic.AuthenticationError as exc:
+            raise LLMUnavailable("Claude rejected the credentials. Run `ant auth login` or set ANTHROPIC_API_KEY.") from exc
+        except anthropic.RateLimitError as exc:
+            raise LLMUnavailable("still rate limited after the SDK's retries; try again later "
+                                 "(answers so far are cached, so a rerun resumes).") from exc
+        except anthropic.APIStatusError as exc:
+            raise LLMUnavailable(f"Claude API error {exc.status_code}: {exc.message}") from exc
+        except anthropic.APIConnectionError as exc:
+            raise LLMUnavailable(f"could not reach the Claude API: {exc}") from exc
+        except TypeError as exc:   # the SDK raises this when it finds no credentials at request time
+            raise LLMUnavailable(f"no Claude credentials ({exc}). Run `ant auth login` or set ANTHROPIC_API_KEY.") from exc
+        if response.stop_reason == "refusal":
+            raise LLMUnavailable(f"model refused: {getattr(response.stop_details, 'category', None)}")
+        if response.stop_reason == "max_tokens":
+            raise LLMUnavailable("response truncated at max_tokens")
+        text = next((b.text for b in response.content if b.type == "text"), None)
+        if text is None:
+            raise LLMUnavailable(f"response had no text block (stop_reason={response.stop_reason})")
+        try:
+            out = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise LLMUnavailable(f"response was not valid JSON: {exc}") from exc
+        # With server-side fallbacks another model may have answered; record it so results are attributable.
+        out["_served_by"] = getattr(response, "model", self.model)
+        return out
+
+    def _create(self, system: str, user: str, schema: dict):
+        return self.client.beta.messages.create(
             model=self.model,
             max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
@@ -57,12 +94,6 @@ class AnthropicBackend:
             messages=[{"role": "user", "content": user}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": schema}},
         )
-        if response.stop_reason == "refusal":
-            raise LLMUnavailable(f"model refused: {getattr(response.stop_details, 'category', None)}")
-        if response.stop_reason == "max_tokens":
-            raise LLMUnavailable("response truncated at max_tokens")
-        text = next(b.text for b in response.content if b.type == "text")
-        return json.loads(text)
 
 
 class CachedBackend:
@@ -71,7 +102,11 @@ class CachedBackend:
     def __init__(self, inner: JSONBackend | None = None, path: Path = CACHE_PATH):
         self._inner = inner
         self.path = path
-        self.cache: dict = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        self._lock = threading.Lock()   # the web explorer serves requests on several threads
+        try:
+            self.cache: dict = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except json.JSONDecodeError as exc:
+            raise LLMUnavailable(f"{path} is not valid JSON ({exc}); move it aside to start a fresh cache") from exc
 
     @property
     def model(self) -> str:
@@ -79,23 +114,41 @@ class CachedBackend:
 
     def complete_json(self, system: str, user: str, schema: dict) -> dict:
         key = hashlib.sha256(json.dumps([self.model, system, user, schema], sort_keys=True).encode()).hexdigest()
-        if key not in self.cache:
+        with self._lock:
+            if key in self.cache:
+                return self.cache[key]
             if self._inner is None:
                 self._inner = AnthropicBackend()
-            self.cache[key] = self._inner.complete_json(system, user, schema)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.cache, indent=1, sort_keys=True), encoding="utf-8")
-        return self.cache[key]
+            inner = self._inner
+        result = inner.complete_json(system, user, schema)   # network call outside the lock
+        with self._lock:
+            self.cache[key] = result
+            self._save()
+        return result
+
+    def _save(self) -> None:
+        """Write to a temp file, then atomically replace, so an interrupted write never corrupts the cache."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".llm_cache.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.cache, f, indent=1, sort_keys=True)
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
 
 _default: JSONBackend | None = None
+_default_lock = threading.Lock()
 
 
 def default_backend() -> JSONBackend:
     global _default
-    if _default is None:
-        _default = CachedBackend()
-    return _default
+    with _default_lock:
+        if _default is None:
+            _default = CachedBackend()
+        return _default
 
 
 def set_backend(backend: JSONBackend | None) -> None:
@@ -145,6 +198,16 @@ def m4_recommend(atlas: Atlas, text: str, backend: JSONBackend | None = None, k:
 
 # ------------------------------------------------------------------------------------------- M5
 
+def _squash(s: str) -> str:
+    return " ".join(s.lower().replace("\u2019", "'").split())
+
+
+def quoted_in(quote: str, text: str) -> bool:
+    """True if the quote occurs in the request (case- and whitespace-insensitive). Empty quotes never count."""
+    q = _squash(quote).strip(" .,;:!?\"'")
+    return bool(q) and q in _squash(text)
+
+
 def _vocabulary(atlas: Atlas) -> str:
     concepts = "\n".join(f"- {c.id}: {c.name}. {c.description}" for c in sorted(atlas.concepts.values(), key=lambda c: c.id))
     facts = "\n".join(f"- {p.id}: {p.description}" for p in sorted(atlas.properties.values(), key=lambda p: p.id) if p.role == "fact")
@@ -187,16 +250,26 @@ def m5_contract(atlas: Atlas, text: str, backend: JSONBackend | None = None,
     out = backend.complete_json(system, text, schema)
 
     contract = parse_intent(text, atlas, facts=facts, requirements=requirements)
-    llm_facts = {f["property"]: f["value"] for f in out.get("facts", []) if f.get("property") in atlas.properties}
-    for k, v in llm_facts.items():
-        if k not in contract.facts:
-            contract.facts[k] = v
-            contract.triggers[k] = f'LLM: "{next(f["quote"] for f in out["facts"] if f["property"] == k)}"'
+    # Admission policy: the LLM may only ADD facts/requirements, each backed by a quote that really occurs in
+    # the request. Anything else is refused and recorded, so the refusal rate can be reported.
+    for f in out.get("facts", []):
+        k, quote = f.get("property"), f.get("quote", "")
+        if k not in atlas.properties or k in contract.facts:
+            continue
+        if not quoted_in(quote, text):
+            contract.rejected.append(f"fact {k}={str(f.get('value')).lower()}: quote {quote!r} not in the request")
+            continue
+        contract.facts[k] = f["value"]
+        contract.triggers[k] = f'LLM: "{quote}"'
     for r in out.get("requirements", []):
-        p = r.get("property")
-        if p in atlas.properties and p not in contract.requirements:
-            contract.requirements[p] = "stated by user"
-            contract.triggers[p] = f'LLM: "{r.get("quote", "")}"'
+        p, quote = r.get("property"), r.get("quote", "")
+        if p not in atlas.properties or p in contract.requirements:
+            continue
+        if not quoted_in(quote, text):
+            contract.rejected.append(f"requirement {p}: quote {quote!r} not in the request")
+            continue
+        contract.requirements[p] = "stated by user"
+        contract.triggers[p] = f'LLM: "{quote}"'
     known = {m.concept_id for m in contract.concepts}
     for cid in out.get("concepts", []):
         if cid in atlas.concepts and cid not in known:

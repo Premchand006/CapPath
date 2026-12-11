@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .atlas import Atlas
-from .baselines import SYSTEMS, SystemOutput, run_system
+from .baselines import CONCEPT_FREE_SYSTEMS, SYSTEMS, SystemOutput, run_system
 
 K = 3
 K_CVR = 5
@@ -67,7 +67,7 @@ def check_tasks(tasks: list[Task], atlas: Atlas) -> list[str]:
 def _score(task: Task, out: SystemOutput) -> dict:
     realizable = task.expected == "realizable"
     row: dict = {"task": task.id, "category": task.category, "system": out.system}
-    if out.system != "M0" and task.gold_concepts:
+    if out.system not in CONCEPT_FREE_SYSTEMS and task.gold_concepts:
         row["concept_acc"] = float(any(c in out.concepts for c in task.gold_concepts))
     top = out.traces[:K_CVR]
     if top and task.negative_apis:
@@ -93,6 +93,8 @@ def evaluate(atlas: Atlas, tasks: list[Task], systems=SYSTEMS) -> tuple[dict[str
             row = _score(task, out)
             row["recommended"] = out.cores[:K]
             row["gap"] = out.gap
+            if s == "M5":
+                row["llm_rejected"] = out.llm_rejected
             rows.append(row)
     summary: dict[str, dict] = {}
     for s in systems:

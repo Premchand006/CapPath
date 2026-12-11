@@ -7,3 +7,4 @@ Me.docx
 *.pdf
 bench/.llm_cache.json
 review.csv
+bench/.llm_cache.*.tmp

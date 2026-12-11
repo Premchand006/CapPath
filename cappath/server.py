@@ -34,7 +34,23 @@ def _entity_brief(atlas: Atlas, eid: str) -> dict:
     return d
 
 
+TRACE_MODES = ("M2", "M3", "M5")   # modes that produce pathways the explorer can show
+
+
+def parse_facts(items: list[str]) -> dict[str, bool]:
+    """name=true|false, the same rule as the CLI. Anything else is an error, never a silent False."""
+    facts = {}
+    for f in items:
+        k, _, v = f.partition("=")
+        if not k or v.lower() not in ("true", "false"):
+            raise ValueError(f"fact expects name=true|false, got '{f}'")
+        facts[k] = v.lower() == "true"
+    return facts
+
+
 def query(atlas: Atlas, q: str, mode: str = "M3", facts=None, requirements=None) -> dict:
+    if mode not in TRACE_MODES:
+        raise ValueError(f"mode must be one of {', '.join(TRACE_MODES)}, got '{mode}'")
     if mode == "M5":
         from .llm import m5_contract
         contract = m5_contract(atlas, q, facts=facts, requirements=requirements)
@@ -103,10 +119,7 @@ def make_handler(atlas: Atlas):
                 if url.path in ("/", "/index.html"):
                     self._send(200, STATIC.read_bytes(), "text/html; charset=utf-8")
                 elif url.path == "/api/query":
-                    facts = {}
-                    for f in qs.get("fact", []):
-                        k, _, v = f.partition("=")
-                        facts[k] = v.lower() == "true"
+                    facts = parse_facts(qs.get("fact", []))
                     self._json(query(atlas, one("q"), one("mode", "M3"), facts or None, qs.get("require") or None))
                 elif url.path == "/api/entity":
                     self._json(entity(atlas, one("id")))

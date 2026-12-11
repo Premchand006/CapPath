@@ -134,28 +134,37 @@ def load_atlas(directory: str | Path = DEFAULT_ATLAS_DIR) -> Atlas:
         kw.setdefault("id", f"REL-{rel_counter:04d}")
         atlas.relations.append(_build(Relation, kw, f"relation {kw['id']}"))
 
+    seen: dict[tuple[str, str], str] = {}
+
+    def put(table: dict, kind: str, obj, where: str):
+        """Insert, refusing a second definition of the same id (it would silently replace the first)."""
+        if (kind, obj.id) in seen:
+            raise AtlasError(f"{where}: duplicate {kind} id '{obj.id}' (first defined in {seen[(kind, obj.id)]})")
+        seen[(kind, obj.id)] = where
+        table[obj.id] = obj
+
     for path in files:
         data = json.loads(path.read_text(encoding="utf-8"))
         domain = data.get("domain", "")
         for raw in data.get("evidence", []):
-            atlas.evidence[raw["id"]] = _build(Evidence, raw, f"{path.name} evidence")
+            put(atlas.evidence, "evidence", _build(Evidence, raw, f"{path.name} evidence"), path.name)
         for raw in data.get("properties", []):
-            atlas.properties[raw["id"]] = _build(Property, raw, f"{path.name} property {raw.get('id')}")
+            put(atlas.properties, "property", _build(Property, raw, f"{path.name} property {raw.get('id')}"), path.name)
         for raw in data.get("types", []):
-            atlas.types[raw["id"]] = _build(SemanticType, raw, f"{path.name} type {raw.get('id')}")
+            put(atlas.types, "type", _build(SemanticType, raw, f"{path.name} type {raw.get('id')}"), path.name)
         for raw in data.get("conflicts", []):
             atlas.conflicts.append(_build(PropertyConflict, raw, f"{path.name} conflict"))
         for raw in data.get("concepts", []):
             raw = {"domain": domain, **raw}
-            atlas.concepts[raw["id"]] = _build(Concept, raw, f"{path.name} concept {raw.get('id')}")
+            put(atlas.concepts, "entity", _build(Concept, raw, f"{path.name} concept {raw.get('id')}"), path.name)
         for raw in data.get("apis", []):
-            atlas.apis[raw["id"]] = _build(Api, raw, f"{path.name} api {raw.get('id')}")
+            put(atlas.apis, "entity", _build(Api, raw, f"{path.name} api {raw.get('id')}"), path.name)
         for raw in data.get("algorithms", []):
             raw = {"domain": domain, **raw}
             realizes = raw.pop("realizes", [])
             impls = raw.pop("implemented_by", [])
             alg = _build(Algorithm, raw, f"{path.name} algorithm {raw.get('id')}")
-            atlas.algorithms[alg.id] = alg
+            put(atlas.algorithms, "entity", alg, path.name)
             for r in realizes:
                 r = dict(r)
                 add_rel(source=alg.id, relation="REALIZES", target=r.pop("concept"), **r)
@@ -216,7 +225,11 @@ def validate(atlas: Atlas) -> list[str]:
         if a.memory not in ("low", "medium", "high"):
             errs.append(f"api {a.id}: memory must be low|medium|high")
     entities = {**atlas.concepts, **atlas.algorithms, **atlas.apis}
+    rel_ids: set[str] = set()
     for r in atlas.relations:
+        if r.id in rel_ids:
+            errs.append(f"{r.id}: duplicate relation id")
+        rel_ids.add(r.id)
         for end in (r.source, r.target):
             if end not in entities:
                 errs.append(f"{r.id} ({r.relation}): unknown entity '{end}'")

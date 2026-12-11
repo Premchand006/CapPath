@@ -71,6 +71,8 @@ def render_text(report: DiscoveryReport, atlas: Atlas, detail_all: bool = False,
         L.append(f"  Requirement: {k}   ({origin}" + (f': "{trig}"' if trig and origin == "stated by user" else "") + ")")
     for p in sorted(c.preferences):
         L.append(f"  Preference:  {p}")
+    for r in c.rejected:
+        L.append(f"  Refused:     LLM proposal {r}")
     if c.ambiguous:
         L.append("  [!] The request matches concepts in different domains; each interpretation is traced separately.")
 
@@ -96,9 +98,23 @@ def render_text(report: DiscoveryReport, atlas: Atlas, detail_all: bool = False,
             L.append("  Smallest relaxations that make an indexed pathway valid:")
             for r in g.relaxations:
                 L.append(f"    drop {{{', '.join(r.drop)}}} -> " + ("; ".join(r.enables) if r.enables else "still nothing"))
-    L += ["", "Note: atlas relations are status 'candidate' (curated, not yet independently reviewed). "
-              "Check the cited documentation before relying on a claim."]
+    L += ["", _status_note(report)]
     return "\n".join(L)
+
+
+def _status_note(report: DiscoveryReport) -> str:
+    """Say what review status the shown relations actually have, instead of assuming 'candidate'."""
+    counts: dict[str, int] = {}
+    for t in report.traces():
+        for r in (t.realizes, t.implements):
+            counts[r.status] = counts.get(r.status, 0) + 1
+    if not counts:
+        return "Note: check the cited documentation before relying on a claim."
+    if set(counts) == {"expert_reviewed"}:
+        return "Note: every atlas relation shown has been accepted by expert review."
+    parts = ", ".join(f"{n} {st}" for st, n in sorted(counts.items()))
+    return (f"Note: review status of the atlas relations shown: {parts}. 'candidate' means curated but not yet "
+            "independently reviewed. Check the cited documentation before relying on a claim.")
 
 
 def _plain(obj):
@@ -119,7 +135,8 @@ def render_json(report: DiscoveryReport) -> str:
         "mode": report.mode,
         "request": c.text,
         "contract": {"facts": c.facts, "requirements": c.requirements, "preferences": sorted(c.preferences),
-                     "concepts": _plain(c.concepts), "triggers": c.triggers, "ambiguous": c.ambiguous},
+                     "concepts": _plain(c.concepts), "triggers": c.triggers, "ambiguous": c.ambiguous,
+                     "llm_rejected": c.rejected},
         "traces": [{"concept": t.concept_id, "algorithm": t.algorithm_id, "core_api": t.core_api,
                     "status": t.status.value, "pareto": t.pareto, "steps": _plain(t.steps),
                     "checks": _plain(t.checks), "limitations": t.limitations,

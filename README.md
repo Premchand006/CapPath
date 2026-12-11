@@ -25,6 +25,7 @@ and tells you plainly when a request cannot be met.
 - [Command reference](#command-reference)
 - [The web explorer](#the-web-explorer)
 - [How it works](#how-it-works)
+- [Related work and what is new](#related-work-and-what-is-new)
 - [The atlas and expert review](#the-atlas-and-expert-review)
 - [Benchmark: read this before quoting numbers](#benchmark-read-this-before-quoting-numbers)
 - [Known limitations](#known-limitations)
@@ -41,7 +42,8 @@ a zero-phase filter cannot also be causal. CapPath is not an API finder and not 
   *established*, *unresolved* (an assumption you didn't state) or *contradicted*, with the step responsible.
 - **Gap diagnosis.** It separates a *requirement conflict* from a *missing implementation*, an *evidence gap*
   and *out of scope*, and never presents a gap as proof of impossibility.
-- **Smallest relaxations.** When nothing fits, it shows which requirement to drop and what that unlocks.
+- **Smallest relaxations.** When nothing fits, it shows which requirement to drop and what that unlocks
+  (minimum-cardinality correction sets, each paired with the pipelines it makes valid).
 - **Semantic types, not array types.** A cross-correlation peak never becomes a "dominant frequency",
   even though both are arrays.
 - **No opaque score.** Alternatives are Pareto-relevant, and the reasons come with them.
@@ -99,7 +101,12 @@ cappath bench --details                              # pilot set, systems M0–M
 cappath bench --file bench/probes.jsonl              # untuned paraphrase probes
 cappath review export review.csv                     # hand claims to a domain expert
 cappath review import review.csv --reviewer NAME     # record their verdicts
+cappath bench --stats                                # + bootstrap CIs and paired McNemar tests (Holm)
+cappath heldout agree A.csv B.csv --adjudicate adj.csv  # annotator agreement (Cohen's kappa)
+cappath heldout finalize adj.csv                     # adjudicated labels -> bench/heldout/test.jsonl
 cappath serve --port 8765                            # local web explorer
+python scripts/run_experiments.py                    # every system x every task file -> results/<date>/
+python scripts/build_heldout_pool.py                 # rebuild the held-out candidate pool (network)
 ```
 
 ## The web explorer
@@ -140,8 +147,31 @@ and review status). The reasoning method is **CP-CAT** (condition-preserving cro
 - **Violates ≠ does not provide.** `breaks` and `lacks` are separate.
 - **Vocabulary is concept-scoped where words are ambiguous.** "Monotonic" means shape preservation for
   interpolation and monotonic association for correlation.
-- **The LLM never decides validity.** In M5 it may only add facts, requirements and concepts (with the quoted
-  words); the atlas still checks everything, and a requirement conflict still wins.
+- **The LLM never decides validity.** In M5 it may only add facts and requirements (each backed by a quote from the request) and concepts
+  (by atlas id); the atlas still checks everything, and a requirement conflict still wins.
+
+## Related work and what is new
+
+None of CapPath's reasoning mechanisms is new, and we say so:
+
+| CapPath mechanism | What it is in the literature |
+|---|---|
+| requires / guarantees | assume-guarantee contracts |
+| established / unresolved / contradicted | Kleene three-valued propagation |
+| pipeline search over semantic types | OWL-S/WSMO-style and APIphany-style composition |
+| smallest relaxation | a minimum-cardinality correction set (QuickXplain, FastDiag, MARCO) |
+| the M5 front-end | an instance of LLM-Modulo |
+
+The closest system is **MaRDI MathAlgoDB**, which already attaches requires/precludes conditions to numerical
+algorithms. What a prior-art screen (December 2026) did not find elsewhere:
+
+1. contracts on the **algorithm-to-API edge** for NumPy/SciPy/CMSIS-DSP;
+2. **conditional equivalence** between algorithms;
+3. a **computed, typed diagnosis** of why a request has no valid answer.
+
+The full comparison, a draft novelty statement, formal definitions of the gap types and likely reviewer objections
+are in **[docs/related-work.md](docs/related-work.md)**. The screen was not exhaustive, so don't claim "first" until
+the items listed there have been checked.
 
 ## The atlas and expert review
 
@@ -158,6 +188,8 @@ and review status). The reasoning method is **CP-CAT** (condition-preserving cro
 numpy 1.26 / scipy 1.15; CMSIS-DSP symbols can't be checked that way.
 
 **Every relation is `candidate` until a domain expert reviews it.** None has been reviewed yet.
+A ready-to-send packet is in [review/](review/): `atlas_claims.csv`, with 326 claims, 132 of which have no
+documentation link and need the expert's judgement, plus `EXPERT_REVIEW_GUIDE.md`.
 
 1. `cappath review export review.csv` writes 326 rows: every relation and every requires / guarantees /
    violates / does-not-provide claim, as a sentence with its documentation link.
@@ -195,19 +227,29 @@ dense vs sparse, offline vs streaming):
   lexical parser grounds 2 of 7 realizable requests and plain search beats it. M5 (an LLM front-end
   whose proposals CP-CAT still checks) is the system built to test whether that can be fixed.
 - **CVR must be read with Success@k.** A system returning irrelevant results gets a low violation rate for free.
+- **Nothing is statistically significant yet.** With `--stats`, no M3 difference on the pilot survives Holm
+  correction (smallest p_holm = 0.09, M3 vs M0 on gap type, n = 7). Thirty tasks are too few. That is one reason for
+  the held-out set.
+
+**Independent held-out set** ([bench/heldout/](bench/heldout/)): 217 unlabelled candidates, chosen by source and
+never by atlas content: 117 DS-1000 originals and 100 Stack Exchange questions from 2009 to Dec 2026. They come
+with an annotation guide and the agreement/adjudication tooling. **They are waiting for two annotators who did not
+build the atlas.** Only results on that set count as evidence.
 
 <details>
 <summary><b>Running the LLM systems (M4, M5)</b></summary>
 
 ```bash
 pip install -e ".[llm]"
-export ANTHROPIC_API_KEY=...          # or: ant auth login
+ant auth login                       # or: export ANTHROPIC_API_KEY=...
 cappath bench --systems M0,M3,M4,M5
 cappath bench --file bench/probes.jsonl --systems M0,M3,M4,M5
 cappath query "Line up two microphone recordings in time" --mode M5
 ```
 
-They use `claude-opus-5-5` with JSON-schema output restricted to atlas ids. Responses are cached in
+They use `claude-opus-5-5` with JSON-schema output restricted to atlas ids. M5's admission policy accepts an LLM
+fact or requirement only if its supporting quote occurs in the request. Refusals are recorded and reported.
+`python scripts/run_experiments.py` runs everything and records which model answered each request. Responses are cached in
 `bench/.llm_cache.json` (git-ignored), so reruns are free and outputs can be inspected. One pass over both
 sets is about 76 requests. **These systems have only been tested against a fake backend; no live run has
 been made.**
@@ -217,6 +259,8 @@ been made.**
 ## Known limitations
 
 - The lexical parser misses most paraphrases (see probes). M5 addresses this but is unmeasured.
+- Conflict detection is only as complete as the conflict axioms, and there is one so far (causal + zero phase).
+  A missing axiom shows up as a missing implementation instead.
 - Ranking among equally valid pathways uses a coarse rule (preconditions established, then low/medium/high
   cost); there is no measured performance model.
 - Coverage is deliberately small: correct, condition-rich relations over a few indexed functions.
@@ -244,11 +288,16 @@ cappath/            core package (no runtime dependencies)
   baselines.py      M0–M5 systems
   llm.py            optional LLM front-end (M4/M5)
   bench.py          CapAtlasBench metrics
+  stats.py          bootstrap CIs, exact McNemar, Holm correction
+  heldout.py        annotator agreement, adjudication, finalisation
   review.py         expert review export/import
   verify.py         API symbol checks
   server.py         local web explorer
   static/           explorer UI
 atlas/              the knowledge atlas (JSON)
-bench/              pilot tasks and paraphrase probes
+bench/              pilot tasks and paraphrase probes; heldout/ = independent test set (in progress)
+review/             expert-review packet for the 326 atlas claims
+docs/               related work, novelty claim, formal gap definitions
+scripts/            held-out pool builder, experiment runner
 tests/              pytest suite
 ```

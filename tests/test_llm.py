@@ -89,3 +89,22 @@ def test_missing_sdk_is_a_clear_error(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_anthropic)
     with pytest.raises(llm.LLMUnavailable, match="pip install anthropic"):
         llm.AnthropicBackend()
+
+
+def test_m5_refuses_proposals_whose_quote_is_not_in_the_request(atlas, fake):
+    q = "Smooth my sensor readings"
+    fake.m5[q] = {"concepts": ["c.lowpass_filtering"],
+                  "facts": [{"property": "real_input", "value": True, "quote": "readings"}],
+                  "requirements": [{"property": "causal", "quote": "in real time"},       # not in the request
+                                   {"property": "zero_phase", "quote": ""}]}               # empty quote
+    out = run_system("M5", atlas, q)
+    contract = llm.m5_contract(atlas, q)
+    assert contract.facts.get("real_input") is True
+    assert "causal" not in contract.requirements and "zero_phase" not in contract.requirements
+    assert len(contract.rejected) == 2 and len(out.llm_rejected) == 2
+
+
+def test_quoted_in_ignores_case_whitespace_and_punctuation():
+    assert llm.quoted_in("No  Phase change.", "I need no phase change at all")
+    assert not llm.quoted_in("", "anything")
+    assert not llm.quoted_in("real time", "realtime stream")

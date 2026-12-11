@@ -20,6 +20,7 @@ from .text import BM25, content_tokens
 from .tracer import trace
 
 TOP_K = 5
+CONCEPT_FREE_SYSTEMS = ("M0", "M4")   # systems that never ground concepts: concept accuracy is n/a for them
 SYSTEMS = ("M0", "M1", "M2", "M3")
 LLM_SYSTEMS = ("M4", "M5")
 ALL_SYSTEMS = SYSTEMS + LLM_SYSTEMS
@@ -33,6 +34,7 @@ class SystemOutput:
     cores: list[str] = field(default_factory=list)             # the core API of each recommended trace
     unresolved: list[list[str]] = field(default_factory=list)  # candidates explicitly not recommended
     gap: str = GapKind.NONE.value
+    llm_rejected: list[str] = field(default_factory=list)      # M5: proposals refused by the admission policy
 
     @property
     def abstained(self) -> bool:
@@ -64,6 +66,8 @@ def _bm25_rank(atlas: Atlas, query: str, candidates: list[str], k: int) -> list[
 
 
 def run_system(system: str, atlas: Atlas, text: str, facts=None, requirements=None, k: int = TOP_K) -> SystemOutput:
+    if system not in ALL_SYSTEMS:
+        raise ValueError(f"unknown system '{system}'; choose from {', '.join(ALL_SYSTEMS)}")
     out = SystemOutput(system)
     primary = [a.id for a in atlas.apis.values() if not a.helper]
     if system == "M0":
@@ -85,6 +89,7 @@ def run_system(system: str, atlas: Atlas, text: str, facts=None, requirements=No
     else:
         contract = parse_intent(text, atlas, facts=facts, requirements=requirements)
     out.concepts = [m.concept_id for m in contract.concepts]
+    out.llm_rejected = list(contract.rejected)
     if system == "M1":
         if not contract.concepts:
             out.gap = GapKind.COVERAGE.value

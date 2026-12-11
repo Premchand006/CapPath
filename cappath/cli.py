@@ -43,9 +43,14 @@ def cmd_query(args, atlas):
     else:
         contract = parse_intent(args.text, atlas, facts=_facts(args.fact), requirements=args.require, preferences=args.prefer)
     if args.mode in ("M0", "M1", "M4"):
-        out = run_system(args.mode, atlas, args.text)
-        if args.mode == "M4" and not out.cores:
-            print(f"M4 recommends nothing (gap: {out.gap})")
+        if args.fact or args.require or args.prefer:
+            print(f"note: {args.mode} ranks APIs without condition reasoning, so --fact/--require/--prefer "
+                  "do not affect its result", file=sys.stderr)
+        out = run_system(args.mode, atlas, args.text, facts=_facts(args.fact) or None,
+                         requirements=args.require or None)
+        if not out.cores:
+            print(f"{args.mode} recommends nothing (gap: {out.gap})")
+            return
         print(f"{args.mode} ranked APIs (no conditions checked):")
         for i, a in enumerate(out.cores, 1):
             print(f"  {i}. {a}  -  {atlas.apis[a].summary}")
@@ -102,12 +107,22 @@ def cmd_bench(args, atlas):
     errs = check_tasks(tasks, atlas)
     if errs:
         raise SystemExit("benchmark references unknown atlas ids:\n  " + "\n  ".join(errs))
-    systems = args.systems.split(",") if args.systems else list(SYSTEMS)
+    systems = [x.strip().upper() for x in args.systems.split(",") if x.strip()] if args.systems else list(SYSTEMS)
+    unknown = [x for x in systems if x not in ALL_SYSTEMS]
+    if unknown:
+        raise SystemExit(f"unknown system(s) {', '.join(unknown)}; choose from {', '.join(ALL_SYSTEMS)}")
     summary, rows = evaluate(atlas, tasks, systems)
     if args.json:
-        print(json.dumps({"summary": summary, "rows": rows}, indent=2))
+        data = {"summary": summary, "rows": rows}
+        if args.stats:
+            from .stats import analyse
+            data["stats"] = analyse(rows, systems)
+        print(json.dumps(data, indent=2))
         return
     print(format_summary(summary, len(tasks)))
+    if args.stats:
+        from .stats import analyse, format_stats
+        print("\n" + format_stats(analyse(rows, systems)))
     if any(t.annotation == "author_draft" for t in tasks):
         print("\nWARNING: tasks are author-drafted by the same process that built the atlas. Treat these numbers as\n"
               "a development check (does the pipeline behave as designed?), NOT as evidence of superiority.\n"
@@ -167,6 +182,29 @@ def cmd_review(args, atlas):
     print(f"recorded {n} verdicts from {args.reviewer}" + (f"; {len(problems)} rows skipped" if problems else ""))
 
 
+def cmd_heldout(args, atlas):
+    from .heldout import agreement, finalize, format_agreement, read_sheet, write_adjudication
+    if args.action == "agree":
+        if len(args.sheets) != 2:
+            raise SystemExit("agree needs exactly two annotation sheets: A.csv B.csv")
+        a, b = read_sheet(args.sheets[0]), read_sheet(args.sheets[1])
+        r = agreement(a, b)
+        print(json.dumps(r, indent=2) if args.json else format_agreement(r))
+        if args.adjudicate:
+            n = write_adjudication(a, b, args.adjudicate)
+            print(f"\nwrote {args.adjudicate}: {n} items need adjudication")
+        return
+    if len(args.sheets) != 1:
+        raise SystemExit("finalize needs one adjudicated sheet")
+    n, problems = finalize(atlas, args.sheets[0], args.out, args.pool)
+    if problems:
+        print("not written; fix these first:")
+        for p in problems:
+            print("  " + p)
+        raise SystemExit(1)
+    print(f"wrote {n} tasks to {args.out}. Run: cappath bench --file {args.out} --systems M0,M1,M2,M3,M4,M5 --stats")
+
+
 def cmd_serve(args, atlas):
     from .server import serve
     serve(atlas, args.port)
@@ -210,6 +248,7 @@ def main(argv=None) -> int:
     b.add_argument("--file", default=str(DEFAULT_BENCH))
     b.add_argument("--systems", help="comma-separated subset of M0..M5 (default M0-M3; M4/M5 call Claude)")
     b.add_argument("--details", action="store_true")
+    b.add_argument("--stats", action="store_true", help="bootstrap CIs and paired McNemar tests (Holm-corrected)")
     b.add_argument("--json", action="store_true")
     b.set_defaults(func=cmd_bench)
 
@@ -230,6 +269,15 @@ def main(argv=None) -> int:
     sv = sub.add_parser("serve", help="open the local web explorer")
     sv.add_argument("--port", type=int, default=8765)
     sv.set_defaults(func=cmd_serve)
+
+    ho = sub.add_parser("heldout", help="independent test set: annotator agreement and finalisation")
+    ho.add_argument("action", choices=["agree", "finalize"])
+    ho.add_argument("sheets", nargs="+", help="agree: A.csv B.csv; finalize: adjudication.csv")
+    ho.add_argument("--adjudicate", help="agree: also write an adjudication sheet here")
+    ho.add_argument("--out", default="bench/heldout/test.jsonl", help="finalize: where to write the tasks")
+    ho.add_argument("--pool", default="bench/heldout/pool.jsonl")
+    ho.add_argument("--json", action="store_true")
+    ho.set_defaults(func=cmd_heldout)
 
     pp = sub.add_parser("props", help="list the property vocabulary")
     pp.set_defaults(func=cmd_props)

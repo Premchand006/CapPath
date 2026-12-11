@@ -257,8 +257,9 @@ def _evaluate(atlas: Atlas, contract: IntentContract, requirements, concept_id: 
 
 def _pareto(traces: list[Trace], atlas: Atlas) -> None:
     def vec(t: Trace):
-        mem = max(_MEM[atlas.apis[s.api_id].memory] for s in t.steps if not atlas.apis[s.api_id].design_time) \
-            if t.steps else _MEM[atlas.apis[t.core_api].memory]
+        core_mem = _MEM[atlas.apis[t.core_api].memory]
+        mem = max((_MEM[atlas.apis[s.api_id].memory] for s in t.steps if not atlas.apis[s.api_id].design_time),
+                  default=core_mem)
         return (STATUS_RANK[t.status], _FID.get(t.realizes.fidelity, 1), mem,
                 len(t.by_truth(Truth.UNRESOLVED)), len(t.steps))
     cands = [t for t in traces if t.status in RECOMMENDABLE]

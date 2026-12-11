@@ -76,6 +76,11 @@ def apply_reviews(atlas, reviews: dict) -> dict[str, str]:
     return claim_status
 
 
+def _rejected_claims(atlas) -> set[str]:
+    """Claims present in the atlas files that reviews rejected (apply_reviews removed them from the live lists)."""
+    return {k for k, st in getattr(atlas, "claim_status", {}).items() if st == "rejected"}
+
+
 def _describe_relation(atlas, r) -> str:
     bits = [f"{r.source} {r.relation} {r.target}"]
     if r.fidelity:
@@ -110,11 +115,17 @@ def export_csv(atlas, path: str | Path) -> int:
         for e in sorted(table.values(), key=lambda e: e.id):
             doc = _evidence(atlas, [f"doc:{e.id}"]) if f"doc:{e.id}" in atlas.evidence else ""
             for field in CLAIM_FIELDS:
-                for prop in getattr(e, field):
+                # Rejected claims are removed from the live lists but must stay reviewable, so a later
+                # reviewer can still disagree (-> disputed) instead of the rejection becoming permanent.
+                rejected = [k.split(" ", 2)[2] for k in _rejected_claims(atlas)
+                            if k.startswith(f"{e.id} {field} ")]
+                for prop in list(getattr(e, field)) + rejected:
+                    key = claim_key(e.id, field, prop)
                     desc = atlas.properties[prop].description
-                    rows.append({"kind": f"{kind} claim", "key": claim_key(e.id, field, prop),
+                    rows.append({"kind": f"{kind} claim", "key": key,
                                  "statement": f"{e.id} {_CLAIM_WORDS[field]} {prop} ({desc})",
-                                 "evidence": doc, "current_status": "candidate"})
+                                 "evidence": doc,
+                                 "current_status": getattr(atlas, "claim_status", {}).get(key, "candidate")})
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["kind", "key", "statement", "evidence", "current_status",
                                           "verdict", "notes"])
@@ -126,7 +137,7 @@ def export_csv(atlas, path: str | Path) -> int:
 
 def import_csv(atlas, atlas_dir: str | Path, path: str | Path, reviewer: str) -> tuple[int, list[str]]:
     """Record a reviewer's verdicts. Returns (rows recorded, problems)."""
-    valid = {relation_key(r) for r in atlas.relations}
+    valid = {relation_key(r) for r in atlas.relations} | _rejected_claims(atlas)
     for table in (atlas.algorithms, atlas.apis):
         for e in table.values():
             valid |= {claim_key(e.id, f, p) for f in CLAIM_FIELDS for p in getattr(e, f)}

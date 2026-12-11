@@ -39,6 +39,7 @@ class IntentContract:
     concepts: list[ConceptMatch] = field(default_factory=list)         # G: grounded goals
     triggers: dict[str, str] = field(default_factory=dict)             # property -> phrase that set it
     ambiguous: bool = False
+    rejected: list[str] = field(default_factory=list)                  # LLM proposals refused by the admission policy
 
 
 def ground_concepts(text: str, atlas: Atlas) -> list[ConceptMatch]:
